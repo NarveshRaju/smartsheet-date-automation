@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: smartsheet-date-auto
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm run build
+    startCommand: npm run start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: POLL_INTERVAL_SECONDS
+        value: 5
+      - key: SMARTSHEET_API_TOKEN
+        sync: false
+      - key: SMARTSHEET_CLIENT_ID
+        sync: false
+      - key: SMARTSHEET_CLIENT_SECRET
+        sync: false
+      - key: SMARTSHEET_REDIRECT_URI
+        sync: false
+      - key: PUBLIC_URL
+        sync: false
+
