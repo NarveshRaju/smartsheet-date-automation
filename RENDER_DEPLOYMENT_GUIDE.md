@@ -68,7 +68,7 @@ git push origin main
 | `SMARTSHEET_CLIENT_ID` | *(From Step 1)* | Smartsheet OAuth Client ID |
 | `SMARTSHEET_CLIENT_SECRET` | *(From Step 1)* | Smartsheet OAuth App Secret |
 | `SMARTSHEET_REDIRECT_URI` | `https://<your-service>.onrender.com/api/auth/oauth/callback` | OAuth redirect endpoint |
-| `SMARTSHEET_API_TOKEN` | *(Optional)* | Your personal/admin API token (allows 1-click system login) |
+| `APP_ACCESS_CODE` | *(Optional)* | Team secret passphrase to gate website access |
 
 6. Click **Create Web Service**.
 

@@ -40,7 +40,7 @@ app.get('/api/health', (req, res) => {
     pollInterval: USE_WEBHOOKS ? null : POLL_INTERVAL,
     publicUrl: PUBLIC_URL || null,
     oauthConfigured: Boolean(process.env.SMARTSHEET_CLIENT_ID && process.env.SMARTSHEET_CLIENT_SECRET),
-    envTokenConfigured: Boolean(process.env.SMARTSHEET_API_TOKEN),
+    accessCodeRequired: Boolean(process.env.APP_ACCESS_CODE),
     timestamp: new Date().toISOString(),
   });
 });
@@ -89,9 +89,6 @@ initDB()
 
       if (process.env.SMARTSHEET_CLIENT_ID) {
         console.log(`  🔐 Smartsheet OAuth: Configured`);
-      }
-      if (process.env.SMARTSHEET_API_TOKEN) {
-        console.log(`  🔑 System API Token: Configured in .env`);
       }
 
       startSelfPinger();

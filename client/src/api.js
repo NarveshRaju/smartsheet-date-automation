@@ -36,15 +36,13 @@ async function request(path, options = {}) {
 export const api = {
   getAuthConfig: () => request('/auth/config'),
 
-  getOAuthUrl: () => request('/auth/oauth/url'),
+  getOAuthUrl: (accessCode) =>
+    request(`/auth/oauth/url${accessCode ? `?accessCode=${encodeURIComponent(accessCode)}` : ''}`),
 
-  loginWithEnvToken: () =>
-    request('/auth/env-token', { method: 'POST' }),
-
-  validateToken: (token) =>
+  validateToken: (token, accessCode) =>
     request('/auth/validate', {
       method: 'POST',
-      body: JSON.stringify({ token }),
+      body: JSON.stringify({ token, accessCode }),
     }),
 
   getSheets: () => request('/sheets'),

@@ -1,23 +1,21 @@
 import { useState, useEffect } from 'react';
-import { ArrowUpDown, Key, LogIn, ShieldCheck, ChevronDown, ChevronUp, ExternalLink } from 'lucide-react';
+import { ArrowUpDown, Key, LogIn, ExternalLink, Lock } from 'lucide-react';
 import { api, setToken } from '../api';
 
 export default function Login({ onLogin, showToast, toast }) {
   const [token, setTokenVal] = useState('');
+  const [accessCode, setAccessCode] = useState('');
   const [loadingManual, setLoadingManual] = useState(false);
   const [loadingOAuth, setLoadingOAuth] = useState(false);
-  const [loadingEnv, setLoadingEnv] = useState(false);
   const [error, setError] = useState('');
-  const [authConfig, setAuthConfig] = useState({ oauthEnabled: false, envTokenAvailable: false });
+  const [authConfig, setAuthConfig] = useState({ oauthEnabled: false, requireAccessCode: false });
   const [showManual, setShowManual] = useState(false);
 
   useEffect(() => {
-    // Check which auth options are available on the backend
     api.getAuthConfig()
       .then((cfg) => {
         setAuthConfig(cfg);
-        // If neither OAuth nor env token is set, default to showing manual token form
-        if (!cfg.oauthEnabled && !cfg.envTokenAvailable) {
+        if (!cfg.oauthEnabled) {
           setShowManual(true);
         }
       })
@@ -26,12 +24,17 @@ export default function Login({ onLogin, showToast, toast }) {
       });
   }, []);
 
-  // 1. Smartsheet OAuth Sign-in
+  // 1. Smartsheet OAuth Sign-in: User authenticates with their own Smartsheet account
   const handleOAuthLogin = async () => {
+    if (authConfig.requireAccessCode && !accessCode.trim()) {
+      setError('Please enter the team access code first.');
+      return;
+    }
+
     setLoadingOAuth(true);
     setError('');
     try {
-      const data = await api.getOAuthUrl();
+      const data = await api.getOAuthUrl(accessCode.trim());
       if (data.url) {
         window.location.href = data.url;
       } else {
@@ -43,37 +46,26 @@ export default function Login({ onLogin, showToast, toast }) {
     }
   };
 
-  // 2. System Environment Token Sign-in
-  const handleEnvLogin = async () => {
-    setLoadingEnv(true);
-    setError('');
-    try {
-      const data = await api.loginWithEnvToken();
-      setToken(data.token);
-      onLogin(data.user);
-      showToast(`Welcome, ${data.user.name || data.user.email}! (System Account)`);
-    } catch (err) {
-      setError(err.message || 'Failed to authenticate with system token');
-    } finally {
-      setLoadingEnv(false);
-    }
-  };
-
-  // 3. Manual Token Submission
+  // 2. Personal Token Submission
   const handleManualSubmit = async (e) => {
     e.preventDefault();
     if (!token.trim()) return;
+
+    if (authConfig.requireAccessCode && !accessCode.trim()) {
+      setError('Please enter the team access code first.');
+      return;
+    }
 
     setLoadingManual(true);
     setError('');
 
     try {
-      const data = await api.validateToken(token.trim());
+      const data = await api.validateToken(token.trim(), accessCode.trim());
       setToken(token.trim());
       onLogin(data.user);
       showToast(`Welcome, ${data.user.name || data.user.email}!`);
     } catch (err) {
-      setError(err.message || 'Invalid API token');
+      setError(err.message || 'Invalid API token or unauthorized');
     } finally {
       setLoadingManual(false);
     }
@@ -87,12 +79,30 @@ export default function Login({ onLogin, showToast, toast }) {
         </div>
         <h1>Smartsheet Auto-Sort</h1>
         <p className="login-subtitle">
-          Connect your Smartsheet account to auto-sort rows by date
+          Sign in with your Smartsheet account to manage sheet automations
         </p>
 
         <div className="card">
           <div className="card-body">
             {error && <div className="error-box mb-4">{error}</div>}
+
+            {/* Optional Team Access Code Input */}
+            {authConfig.requireAccessCode && (
+              <div className="form-group mb-4">
+                <label className="form-label" htmlFor="accessCode">
+                  <Lock size={14} style={{ marginRight: 6, verticalAlign: -2 }} />
+                  Team Access Code
+                </label>
+                <input
+                  id="accessCode"
+                  type="password"
+                  className="form-input"
+                  placeholder="Enter team access passphrase"
+                  value={accessCode}
+                  onChange={(e) => setAccessCode(e.target.value)}
+                />
+              </div>
+            )}
 
             {/* Smartsheet OAuth Button */}
             {authConfig.oauthEnabled && (
@@ -116,49 +126,24 @@ export default function Login({ onLogin, showToast, toast }) {
                   ) : (
                     <ExternalLink size={18} />
                   )}
-                  {loadingOAuth ? 'Redirecting to Smartsheet…' : 'Sign in with Smartsheet Account'}
+                  {loadingOAuth ? 'Connecting to Smartsheet…' : 'Sign in with Smartsheet Account'}
                 </button>
                 <p className="form-hint" style={{ textAlign: 'center', marginTop: 8 }}>
-                  Authenticates securely via Smartsheet OAuth 2.0
+                  You will be prompted to log in securely with your own Smartsheet credentials.
                 </p>
               </div>
             )}
 
-            {/* System / Environment Account Button */}
-            {authConfig.envTokenAvailable && (
-              <div style={{ marginBottom: 16 }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={handleEnvLogin}
-                  disabled={loadingEnv}
-                  style={{
-                    width: '100%',
-                    justifyContent: 'center',
-                    padding: '11px 20px',
-                  }}
-                >
-                  {loadingEnv ? (
-                    <span className="spinner spinner-sm" />
-                  ) : (
-                    <ShieldCheck size={18} style={{ color: 'var(--primary)' }} />
-                  )}
-                  {loadingEnv ? 'Authenticating…' : 'Continue with Organization Account'}
-                </button>
-              </div>
-            )}
-
-            {/* Collapsible Manual Token Form */}
-            {(authConfig.oauthEnabled || authConfig.envTokenAvailable) && (
-              <div style={{ textAlign: 'center', margin: '16px 0 12px' }}>
+            {/* Toggle for Personal API Token */}
+            {authConfig.oauthEnabled && (
+              <div style={{ textAlign: 'center', margin: '20px 0 12px' }}>
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
                   onClick={() => setShowManual(!showManual)}
                   style={{ color: 'var(--gray-500)', fontSize: 13 }}
                 >
-                  {showManual ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                  {showManual ? 'Hide manual token form' : 'Or enter an API Access Token manually'}
+                  {showManual ? 'Hide manual token form' : 'Or sign in using a personal API access token'}
                 </button>
               </div>
             )}
@@ -196,7 +181,7 @@ export default function Login({ onLogin, showToast, toast }) {
                   ) : (
                     <LogIn size={16} />
                   )}
-                  {loadingManual ? 'Validating…' : 'Connect with API Token'}
+                  {loadingManual ? 'Validating…' : 'Sign in with Token'}
                 </button>
               </form>
             )}

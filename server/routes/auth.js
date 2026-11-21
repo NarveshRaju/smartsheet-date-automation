@@ -4,11 +4,13 @@ const router = express.Router();
 
 // Get server authentication configuration
 router.get('/config', (req, res) => {
-  const hasOAuth = Boolean(process.env.SMARTSHEET_CLIENT_ID && process.env.SMARTSHEET_CLIENT_SECRET);
-  const hasEnvToken = Boolean(process.env.SMARTSHEET_API_TOKEN);
+  const hasOAuth = Boolean(
+    process.env.SMARTSHEET_CLIENT_ID && process.env.SMARTSHEET_CLIENT_SECRET
+  );
+  const requireAccessCode = Boolean(process.env.APP_ACCESS_CODE);
   res.json({
     oauthEnabled: hasOAuth,
-    envTokenAvailable: hasEnvToken,
+    requireAccessCode: requireAccessCode,
   });
 });
 
@@ -17,8 +19,16 @@ router.get('/oauth/url', (req, res) => {
   const clientId = process.env.SMARTSHEET_CLIENT_ID;
   if (!clientId) {
     return res.status(400).json({
-      error: 'OAuth is not configured on this server. Set SMARTSHEET_CLIENT_ID and SMARTSHEET_CLIENT_SECRET in .env',
+      error: 'Smartsheet OAuth is not configured on this server. Set SMARTSHEET_CLIENT_ID and SMARTSHEET_CLIENT_SECRET in environment.',
     });
+  }
+
+  // Validate optional app access code if configured
+  if (process.env.APP_ACCESS_CODE) {
+    const providedCode = req.query.accessCode;
+    if (providedCode !== process.env.APP_ACCESS_CODE) {
+      return res.status(403).json({ error: 'Invalid application access code' });
+    }
   }
 
   const hostUrl =
@@ -34,7 +44,7 @@ router.get('/oauth/url', (req, res) => {
     clientId
   )}&scope=${scope}&state=${state}&redirect_uri=${encodeURIComponent(redirectUri)}`;
 
-  res.json({ url: oauthUrl, redirectUri });
+  res.json({ url: oauthUrl });
 });
 
 // OAuth Callback endpoint from Smartsheet
@@ -88,7 +98,7 @@ router.get('/oauth/callback', async (req, res) => {
       );
     }
 
-    // Redirect user to the frontend with the access token
+    // Redirect user to the frontend with the user-specific access token
     res.redirect(`/?token=${encodeURIComponent(tokenData.access_token)}`);
   } catch (err) {
     console.error('OAuth callback error:', err.message);
@@ -96,46 +106,16 @@ router.get('/oauth/callback', async (req, res) => {
   }
 });
 
-// Login using system token from .env (if configured)
-router.post('/env-token', async (req, res) => {
-  const envToken = process.env.SMARTSHEET_API_TOKEN;
-  if (!envToken) {
-    return res
-      .status(404)
-      .json({ error: 'No system token configured in environment variables' });
-  }
-
-  try {
-    const response = await fetch('https://api.smartsheet.com/2.0/users/me', {
-      headers: { Authorization: `Bearer ${envToken}` },
-    });
-
-    if (!response.ok) {
-      return res
-        .status(401)
-        .json({ error: 'System token is invalid or expired in server configuration' });
-    }
-
-    const user = await response.json();
-    res.json({
-      token: envToken,
-      user: {
-        email: user.email,
-        name: `${user.firstName} ${user.lastName}`.trim(),
-      },
-    });
-  } catch (err) {
-    res
-      .status(500)
-      .json({ error: 'Failed to authenticate system token', details: err.message });
-  }
-});
-
-// Validate any Smartsheet API token
+// Validate any user's Smartsheet API token
 router.post('/validate', async (req, res) => {
-  const { token } = req.body;
+  const { token, accessCode } = req.body;
   if (!token) {
     return res.status(400).json({ error: 'Token is required' });
+  }
+
+  // Validate optional app access code if configured
+  if (process.env.APP_ACCESS_CODE && accessCode !== process.env.APP_ACCESS_CODE) {
+    return res.status(403).json({ error: 'Invalid application access code' });
   }
 
   try {
@@ -147,7 +127,7 @@ router.post('/validate', async (req, res) => {
       const err = await response.json().catch(() => ({}));
       return res
         .status(401)
-        .json({ error: 'Invalid API token', details: err });
+        .json({ error: 'Invalid Smartsheet token or unauthorized', details: err });
     }
 
     const user = await response.json();
