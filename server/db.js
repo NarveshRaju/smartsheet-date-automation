@@ -66,6 +66,12 @@ async function initDB() {
     )
   `);
 
+  // Migration: add refresh_token and token_expires_at columns for OAuth token refresh
+  try { db.run('ALTER TABLE configs ADD COLUMN refresh_token TEXT'); } catch (e) { /* already exists */ }
+  try { db.run('ALTER TABLE configs ADD COLUMN token_expires_at TEXT'); } catch (e) { /* already exists */ }
+  try { db.run('ALTER TABLE configs ADD COLUMN user_id TEXT'); } catch (e) { /* already exists */ }
+  try { db.run('ALTER TABLE configs ADD COLUMN user_email TEXT'); } catch (e) { /* already exists */ }
+
   saveDB();
   console.log('  ✅ Database initialized');
 }

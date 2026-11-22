@@ -4,11 +4,11 @@ import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Setup from './pages/Setup';
 import Navbar from './components/Navbar';
-import { isAuthenticated, clearToken, setToken } from './api';
+import { isAuthenticated, clearToken, setToken, getUser, setUser, api } from './api';
 
 export default function App() {
   const [authed, setAuthed] = useState(isAuthenticated());
-  const [user, setUser] = useState(null);
+  const [user, setUserState] = useState(getUser());
   const [toast, setToast] = useState(null);
   const [serverMode, setServerMode] = useState(null);
 
@@ -17,23 +17,53 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const tokenFromUrl = params.get('token');
     const errorFromUrl = params.get('error');
+    const emailFromUrl = params.get('email');
+    const nameFromUrl = params.get('name');
+    const userIdFromUrl = params.get('userId');
 
     if (errorFromUrl) {
       showToast(decodeURIComponent(errorFromUrl), 'error');
       window.history.replaceState({}, document.title, window.location.pathname);
     } else if (tokenFromUrl) {
       setToken(tokenFromUrl);
-      api.validateToken(tokenFromUrl)
+      const userData = {
+        id: userIdFromUrl || null,
+        email: emailFromUrl ? decodeURIComponent(emailFromUrl) : null,
+        name: nameFromUrl ? decodeURIComponent(nameFromUrl) : null,
+      };
+
+      if (userData.email || userData.name) {
+        setUser(userData);
+        handleLogin(userData);
+        showToast(`Welcome, ${userData.name || userData.email}!`);
+        window.history.replaceState({}, document.title, window.location.pathname);
+      } else {
+        // Validate and get profile from /users/me
+        api.validateToken(tokenFromUrl)
+          .then((data) => {
+            const fetchedUser = { ...data.user, id: userIdFromUrl };
+            setUser(fetchedUser);
+            handleLogin(fetchedUser);
+            showToast(`Welcome, ${fetchedUser.name || fetchedUser.email}!`);
+          })
+          .catch((err) => {
+            clearToken();
+            showToast(err.message || 'Token validation failed', 'error');
+          })
+          .finally(() => {
+            window.history.replaceState({}, document.title, window.location.pathname);
+          });
+      }
+    } else if (isAuthenticated() && !user) {
+      // Validate existing stored token on initial load if user info missing
+      api.validateToken(getToken())
         .then((data) => {
-          handleLogin(data.user);
-          showToast(`Welcome, ${data.user.name || data.user.email}!`);
+          setUser(data.user);
+          setUserState(data.user);
         })
-        .catch((err) => {
+        .catch(() => {
           clearToken();
-          showToast(err.message || 'Token validation failed', 'error');
-        })
-        .finally(() => {
-          window.history.replaceState({}, document.title, window.location.pathname);
+          setAuthed(false);
         });
     }
 
@@ -52,14 +82,15 @@ export default function App() {
   }, [toast]);
 
   const handleLogin = (userData) => {
-    setAuthed(true);
     setUser(userData);
+    setUserState(userData);
+    setAuthed(true);
   };
 
   const handleLogout = () => {
     clearToken();
     setAuthed(false);
-    setUser(null);
+    setUserState(null);
   };
 
   const showToast = (message, type = 'success') => {

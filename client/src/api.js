@@ -8,8 +8,26 @@ export function setToken(token) {
   localStorage.setItem('smartsheet_token', token);
 }
 
+export function getUser() {
+  try {
+    const u = localStorage.getItem('smartsheet_user');
+    return u ? JSON.parse(u) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setUser(user) {
+  if (user) {
+    localStorage.setItem('smartsheet_user', JSON.stringify(user));
+  } else {
+    localStorage.removeItem('smartsheet_user');
+  }
+}
+
 export function clearToken() {
   localStorage.removeItem('smartsheet_token');
+  localStorage.removeItem('smartsheet_user');
 }
 
 export function isAuthenticated() {
@@ -18,9 +36,11 @@ export function isAuthenticated() {
 
 async function request(path, options = {}) {
   const token = getToken();
+  const user = getUser();
   const headers = {
     'Content-Type': 'application/json',
     ...(token && { 'x-smartsheet-token': token }),
+    ...(user?.id && { 'x-smartsheet-user-id': user.id }),
     ...options.headers,
   };
 
@@ -28,6 +48,10 @@ async function request(path, options = {}) {
   const data = await res.json();
 
   if (!res.ok) {
+    if (res.status === 401) {
+      clearToken();
+      window.location.href = '/';
+    }
     throw new Error(data.error || `Request failed (${res.status})`);
   }
   return data;

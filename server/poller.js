@@ -1,6 +1,7 @@
 const { getDB } = require('./db');
 const { normalizeDirection } = require('./utils');
 const { organizeHierarchicalRows } = require('./sectionOrganizer');
+const { refreshAccessToken } = require('./tokenStore');
 
 let pollingInterval = null;
 // Track sheetId -> lastKnownVersion
@@ -15,9 +16,38 @@ async function checkAndSort(config) {
       ? `https://api.smartsheet.com/2.0/sheets/${config.sheet_id}?ifVersionAfter=${knownVersion}`
       : `https://api.smartsheet.com/2.0/sheets/${config.sheet_id}?pageSize=1`;
 
-    const sheetRes = await fetch(url, {
+    let sheetRes = await fetch(url, {
       headers: { Authorization: `Bearer ${config.api_token}` },
     });
+
+    // If token expired (401), try to refresh it automatically
+    if (sheetRes.status === 401 && config.refresh_token) {
+      console.log(`  🔄 Token expired for "${config.sheet_name}" — attempting refresh...`);
+      const newTokens = await refreshAccessToken(config.refresh_token);
+      if (newTokens) {
+        const db = getDB();
+        db.run(
+          'UPDATE configs SET api_token = ?, refresh_token = ? WHERE id = ?',
+          [newTokens.accessToken, newTokens.refreshToken, config.id]
+        );
+        config.api_token = newTokens.accessToken;
+        config.refresh_token = newTokens.refreshToken;
+        db.run(
+          `INSERT INTO activity_logs (config_id, event_type, message) VALUES (?, 'info', 'OAuth token refreshed automatically')`,
+          [config.id]
+        );
+        // Retry with new token
+        return checkAndSort(config);
+      } else {
+        console.error(`  ❌ Token refresh failed for "${config.sheet_name}" — user needs to re-authenticate`);
+        const db = getDB();
+        db.run(
+          `INSERT INTO activity_logs (config_id, event_type, message) VALUES (?, 'error', 'Token expired and refresh failed. Please re-authenticate via OAuth.')`,
+          [config.id]
+        );
+        return;
+      }
+    }
 
     if (!sheetRes.ok) {
       console.error(`  ❌ Failed to check sheet "${config.sheet_name}": HTTP ${sheetRes.status}`);

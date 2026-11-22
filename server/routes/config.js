@@ -5,18 +5,30 @@ const { getDB } = require('../db');
 const { resetBaseline, setKnownVersion, executeSort } = require('../poller');
 const { normalizeDirection } = require('../utils');
 const { organizeHierarchicalRows } = require('../sectionOrganizer');
+const { getRefreshToken } = require('../tokenStore');
 
 router.use(authMiddleware);
 
-// List all configs
+// List all configs for the current user
 router.get('/', (req, res) => {
   try {
     const db = getDB();
-    const configs = db.all(
-      `SELECT id, sheet_id, sheet_name, column_id, column_name, direction,
-              webhook_id, last_sorted_at, created_at, enabled
-       FROM configs ORDER BY created_at DESC`
-    );
+    const userId = req.smartsheetUserId;
+    // Multi-user isolation: users only see configs they created (or unassigned legacy configs)
+    const configs = userId
+      ? db.all(
+          `SELECT id, sheet_id, sheet_name, column_id, column_name, direction,
+                  webhook_id, last_sorted_at, created_at, enabled
+           FROM configs
+           WHERE user_id = ? OR user_id IS NULL
+           ORDER BY created_at DESC`,
+          [userId]
+        )
+      : db.all(
+          `SELECT id, sheet_id, sheet_name, column_id, column_name, direction,
+                  webhook_id, last_sorted_at, created_at, enabled
+           FROM configs ORDER BY created_at DESC`
+        );
     res.json({ configs });
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch configs', details: err.message });
@@ -92,11 +104,12 @@ router.post('/', async (req, res) => {
       webhookEnabled = enableRes.ok;
     }
 
-    // Save config to database
+    // Save config to database (tied to user_id for multi-user isolation)
+    const refreshToken = getRefreshToken(req.smartsheetToken);
     const result = db.run(
-      `INSERT INTO configs (sheet_id, sheet_name, column_id, column_name, direction, webhook_id, api_token)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [sheetId, sheetName, columnId, columnName, normalizedDirection, webhookId, req.smartsheetToken]
+      `INSERT INTO configs (sheet_id, sheet_name, column_id, column_name, direction, webhook_id, api_token, refresh_token, user_id, user_email)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [sheetId, sheetName, columnId, columnName, normalizedDirection, webhookId, req.smartsheetToken, refreshToken, req.smartsheetUserId, req.user?.email || null]
     );
     const configId = result.lastInsertRowid;
 
@@ -268,17 +281,28 @@ router.delete('/:id', async (req, res) => {
   }
 });
 
-// Get activity logs
+// Get activity logs (isolated per user)
 router.get('/logs', (req, res) => {
   try {
     const db = getDB();
-    const logs = db.all(
-      `SELECT l.*, c.sheet_name, c.column_name
-       FROM activity_logs l
-       LEFT JOIN configs c ON l.config_id = c.id
-       ORDER BY l.created_at DESC
-       LIMIT 50`
-    );
+    const userId = req.smartsheetUserId;
+    const logs = userId
+      ? db.all(
+          `SELECT l.*, c.sheet_name, c.column_name
+           FROM activity_logs l
+           LEFT JOIN configs c ON l.config_id = c.id
+           WHERE c.user_id = ? OR c.user_id IS NULL
+           ORDER BY l.created_at DESC
+           LIMIT 50`,
+          [userId]
+        )
+      : db.all(
+          `SELECT l.*, c.sheet_name, c.column_name
+           FROM activity_logs l
+           LEFT JOIN configs c ON l.config_id = c.id
+           ORDER BY l.created_at DESC
+           LIMIT 50`
+        );
     res.json({ logs });
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch logs', details: err.message });

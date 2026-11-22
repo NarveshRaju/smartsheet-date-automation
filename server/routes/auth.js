@@ -1,6 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const router = express.Router();
+const { storeTokens } = require('../tokenStore');
 
 // Get server authentication configuration
 router.get('/config', (req, res) => {
@@ -14,7 +15,7 @@ router.get('/config', (req, res) => {
   });
 });
 
-// Generate Smartsheet OAuth authorization URL
+// Generate Smartsheet OAuth authorization URL (JSON)
 router.get('/oauth/url', (req, res) => {
   const clientId = process.env.SMARTSHEET_CLIENT_ID;
   if (!clientId) {
@@ -47,8 +48,31 @@ router.get('/oauth/url', (req, res) => {
   res.json({ url: oauthUrl });
 });
 
-// OAuth Callback endpoint from Smartsheet
-router.get('/oauth/callback', async (req, res) => {
+// Direct Smartsheet OAuth redirect route (matches /api/auth/smartsheet or /api/auth/login)
+router.get(['/smartsheet', '/login'], (req, res) => {
+  const clientId = process.env.SMARTSHEET_CLIENT_ID;
+  if (!clientId) {
+    return res.redirect('/?error=' + encodeURIComponent('Smartsheet OAuth is not configured. Set SMARTSHEET_CLIENT_ID and SMARTSHEET_CLIENT_SECRET on Render.'));
+  }
+
+  const hostUrl =
+    process.env.RENDER_EXTERNAL_URL ||
+    process.env.PUBLIC_URL ||
+    `${req.protocol}://${req.get('host')}`;
+  const redirectUri =
+    process.env.SMARTSHEET_REDIRECT_URI || `${hostUrl}/api/auth/oauth/callback`;
+  const state = crypto.randomBytes(16).toString('hex');
+  const scope = encodeURIComponent('READ_SHEETS WRITE_SHEETS ADMIN_WEBHOOKS');
+
+  const oauthUrl = `https://app.smartsheet.com/b/authorize?response_type=code&client_id=${encodeURIComponent(
+    clientId
+  )}&scope=${scope}&state=${state}&redirect_uri=${encodeURIComponent(redirectUri)}`;
+
+  res.redirect(oauthUrl);
+});
+
+// Handle OAuth Callback from Smartsheet (support both /oauth/callback and /smartsheet/callback)
+const handleOAuthCallback = async (req, res) => {
   const { code, error, error_description } = req.query;
 
   if (error) {
@@ -81,6 +105,7 @@ router.get('/oauth/callback', async (req, res) => {
       body: new URLSearchParams({
         grant_type: 'authorization_code',
         client_id: clientId,
+        client_secret: clientSecret,
         code: code,
         hash: hash,
         redirect_uri: redirectUri,
@@ -98,13 +123,47 @@ router.get('/oauth/callback', async (req, res) => {
       );
     }
 
-    // Redirect user to the frontend with the user-specific access token
-    res.redirect(`/?token=${encodeURIComponent(tokenData.access_token)}`);
+    // Store refresh_token server-side
+    if (tokenData.refresh_token) {
+      storeTokens(tokenData.access_token, tokenData.refresh_token, tokenData.expires_in);
+      console.log('  🔑 OAuth tokens stored (access + refresh)');
+    }
+
+    // Fetch user details from Smartsheet
+    let userName = '';
+    let userEmail = '';
+    let userId = '';
+    try {
+      const userRes = await fetch('https://api.smartsheet.com/2.0/users/me', {
+        headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      });
+      if (userRes.ok) {
+        const u = await userRes.json();
+        userId = String(u.id || '');
+        userEmail = u.email || '';
+        userName = `${u.firstName || ''} ${u.lastName || ''}`.trim() || userEmail;
+      }
+    } catch (e) {
+      console.warn('Could not fetch user profile:', e.message);
+    }
+
+    // Redirect user to frontend with user-specific token and profile
+    const redirectParams = new URLSearchParams({
+      token: tokenData.access_token,
+      userId: userId,
+      email: userEmail,
+      name: userName,
+    });
+
+    res.redirect(`/?${redirectParams.toString()}`);
   } catch (err) {
     console.error('OAuth callback error:', err.message);
     res.redirect(`/?error=${encodeURIComponent(err.message)}`);
   }
-});
+};
+
+router.get('/oauth/callback', handleOAuthCallback);
+router.get('/smartsheet/callback', handleOAuthCallback);
 
 // Validate any user's Smartsheet API token
 router.post('/validate', async (req, res) => {

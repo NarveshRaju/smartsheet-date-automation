@@ -7,8 +7,8 @@ This guide walks you through deploying your Smartsheet Auto-Sort application to 
 ## ⚡ Key Features for Render
 
 - **24/7 Uninterrupted Operation**: Render free tier instances normally spin down after 15 minutes of inactivity. Our server includes an automatic **Keep-Alive self-pinger** that pings itself every 12 minutes, keeping your background sorter alive around the clock.
-- **Smartsheet Account Login (OAuth 2.0)**: Users visiting the website see a **"Sign in with Smartsheet Account"** button. They authenticate with their own Smartsheet credentials.
-- **System Account Fallback**: You can also supply a master `SMARTSHEET_API_TOKEN` in Render's environment variables.
+- **Smartsheet Account Login (OAuth 2.0)**: Users visiting the website see a **"Sign in with Smartsheet"** button. They authenticate with their own Smartsheet credentials.
+- **Per-User Privacy & Security**: Each user can ONLY access, view, and sort sheets that their own Smartsheet account is authorized for. User automations are strictly isolated.
 - **Single-Service Architecture**: The Express server serves both the backend API, the background poller, and the built React frontend on a single URL.
 
 ---

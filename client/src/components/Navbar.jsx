@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { ArrowUpDown, LogOut, Wifi, RefreshCw } from 'lucide-react';
+import { ArrowUpDown, LogOut, Wifi, RefreshCw, User } from 'lucide-react';
 
 export default function Navbar({ user, onLogout, mode }) {
   return (
@@ -15,10 +15,18 @@ export default function Navbar({ user, onLogout, mode }) {
             {mode === 'webhook' ? 'Real-time' : 'Polling'}
           </span>
         )}
-        {user && <span className="navbar-user">{user.name || user.email}</span>}
-        <button className="btn btn-ghost btn-sm" onClick={onLogout}>
+        {user && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: 'var(--gray-700)' }}>
+            <User size={15} color="var(--primary)" />
+            <span style={{ fontWeight: 600 }}>{user.name || user.email}</span>
+            {user.name && user.email && (
+              <span style={{ color: 'var(--gray-400)', fontSize: 12 }}>({user.email})</span>
+            )}
+          </div>
+        )}
+        <button className="btn btn-ghost btn-sm" onClick={onLogout} title="Sign out of Smartsheet">
           <LogOut size={16} />
-          Logout
+          Sign Out
         </button>
       </div>
     </nav>
