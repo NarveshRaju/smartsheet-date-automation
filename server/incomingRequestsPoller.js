@@ -1,0 +1,165 @@
+const { getDB } = require('./db');
+const { organizeIncomingRequests } = require('./incomingRequestsOrganizer');
+const { refreshAccessToken } = require('./tokenStore');
+
+let pollingInterval = null;
+// Track config.id -> { version, lastCheckedDate }
+const stateMap = new Map();
+
+function getTodayDateString() {
+  return new Date().toISOString().substring(0, 10);
+}
+
+async function checkAndOrganize(config) {
+  try {
+    const state = stateMap.get(config.id);
+    const knownVersion = state?.version;
+    const todayStr = getTodayDateString();
+    const isNewDay = state && state.lastCheckedDate !== todayStr;
+
+    const url =
+      knownVersion !== undefined && !isNewDay
+        ? `https://api.smartsheet.com/2.0/sheets/${config.sheet_id}?ifVersionAfter=${knownVersion}`
+        : `https://api.smartsheet.com/2.0/sheets/${config.sheet_id}`;
+
+    let sheetRes = await fetch(url, {
+      headers: { Authorization: `Bearer ${config.api_token}` },
+    });
+
+    // Refresh expired OAuth token automatically
+    if (sheetRes.status === 401 && config.refresh_token) {
+      console.log(`  🔄 [Incoming Requests] Token expired for "${config.sheet_name}" — refreshing...`);
+      const newTokens = await refreshAccessToken(config.refresh_token);
+      if (newTokens) {
+        const db = getDB();
+        db.run(
+          'UPDATE incoming_request_configs SET api_token = ?, refresh_token = ? WHERE id = ?',
+          [newTokens.accessToken, newTokens.refreshToken, config.id]
+        );
+        config.api_token = newTokens.accessToken;
+        config.refresh_token = newTokens.refreshToken;
+        return checkAndOrganize(config);
+      } else {
+        const db = getDB();
+        db.run(
+          `INSERT INTO incoming_request_logs (config_id, event_type, message) VALUES (?, 'error', 'OAuth token expired and refresh failed. Please re-authenticate.')`,
+          [config.id]
+        );
+        return;
+      }
+    }
+
+    if (!sheetRes.ok) {
+      console.error(`  ❌ [Incoming Requests] Failed to check "${config.sheet_name}": HTTP ${sheetRes.status}`);
+      return;
+    }
+
+    const sheetData = await sheetRes.json();
+    const currentVersion = Number(sheetData.version);
+    if (isNaN(currentVersion)) return;
+
+    // First time seeing this config: establish baseline and run initial organization if never run
+    if (knownVersion === undefined) {
+      stateMap.set(config.id, { version: currentVersion, lastCheckedDate: todayStr });
+      if (!config.last_run_at) {
+        await executeIncomingRequestsTriage(config, sheetData);
+      }
+      return;
+    }
+
+    // Nothing changed and same calendar day -> skip
+    if (currentVersion <= knownVersion && !isNewDay) {
+      return;
+    }
+
+    console.log(
+      `  🔄 [Incoming Requests] ${isNewDay ? 'Daily 60-day check' : `Change detected (v${knownVersion} → v${currentVersion})`} in "${config.sheet_name}"`
+    );
+
+    await executeIncomingRequestsTriage(config, sheetData.rows ? sheetData : null);
+  } catch (err) {
+    console.error(`  ❌ [Incoming Requests] Polling error for "${config.sheet_name}":`, err.message);
+  }
+}
+
+async function executeIncomingRequestsTriage(config, prefetchedSheet = null) {
+  const db = getDB();
+  try {
+    const result = await organizeIncomingRequests(config, prefetchedSheet);
+    const todayStr = getTodayDateString();
+
+    if (result.version !== undefined && !isNaN(Number(result.version))) {
+      stateMap.set(config.id, { version: Number(result.version), lastCheckedDate: todayStr });
+    }
+
+    const totalMoved = result.movedAbove + result.movedToBacklog;
+    db.run('UPDATE incoming_request_configs SET last_run_at = datetime("now") WHERE id = ?', [config.id]);
+
+    if (result.skippedReason) {
+      db.run(
+        `INSERT INTO incoming_request_logs (config_id, event_type, message) VALUES (?, 'info', ?)`,
+        [config.id, result.skippedReason]
+      );
+    } else if (totalMoved > 0) {
+      const parts = [];
+      const newlyMovedAbove = result.movedAbove - result.promotedFromBacklog;
+      if (newlyMovedAbove > 0) parts.push(`${newlyMovedAbove} placed above Backlog`);
+      if (result.promotedFromBacklog > 0) parts.push(`${result.promotedFromBacklog} promoted from Backlog`);
+      if (result.movedToBacklog > 0) parts.push(`${result.movedToBacklog} moved into Backlog (> ${config.days_threshold || 60}d)`);
+      const summary = parts.join(', ');
+
+      db.run(
+        `INSERT INTO incoming_request_logs (config_id, event_type, message) VALUES (?, 'organized', ?)`,
+        [config.id, summary]
+      );
+      console.log(`  ✅ [Incoming Requests] "${config.sheet_name}": ${summary}`);
+    }
+
+    return { ok: true, ...result };
+  } catch (err) {
+    db.run(
+      `INSERT INTO incoming_request_logs (config_id, event_type, message) VALUES (?, 'error', ?)`,
+      [config.id, `Failed: ${err.message}`]
+    );
+    console.error(`  ❌ [Incoming Requests] Error for "${config.sheet_name}":`, err.message);
+    return { ok: false, error: err.message };
+  }
+}
+
+async function pollOnce() {
+  try {
+    const db = getDB();
+    const configs = db.all('SELECT * FROM incoming_request_configs WHERE enabled = 1');
+    if (configs.length === 0) return;
+
+    for (const config of configs) {
+      await checkAndOrganize(config);
+    }
+  } catch (err) {
+    console.error('  ❌ [Incoming Requests] Polling cycle error:', err.message);
+  }
+}
+
+function startIncomingRequestsPolling(intervalSeconds = 5) {
+  if (pollingInterval) return;
+  console.log(`  📥 Incoming Requests watcher active — checking every ${intervalSeconds}s`);
+  setTimeout(() => pollOnce(), 1500);
+  pollingInterval = setInterval(pollOnce, intervalSeconds * 1000);
+}
+
+function setIncomingKnownVersion(configId, version) {
+  if (version !== undefined && !isNaN(Number(version))) {
+    stateMap.set(configId, { version: Number(version), lastCheckedDate: getTodayDateString() });
+  }
+}
+
+function resetIncomingBaseline(configId) {
+  stateMap.delete(configId);
+}
+
+module.exports = {
+  startIncomingRequestsPolling,
+  executeIncomingRequestsTriage,
+  setIncomingKnownVersion,
+  resetIncomingBaseline,
+};

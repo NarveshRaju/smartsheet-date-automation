@@ -80,6 +80,12 @@ body {
   box-shadow: var(--shadow-sm);
 }
 
+.navbar-left {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
 .navbar-brand {
   display: flex;
   align-items: center;
@@ -92,6 +98,36 @@ body {
 
 .navbar-brand svg {
   color: var(--primary);
+}
+
+.navbar-links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.navbar-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--gray-600);
+  text-decoration: none;
+  transition: all 0.15s ease;
+}
+
+.navbar-tab:hover {
+  background: var(--gray-100);
+  color: var(--gray-900);
+}
+
+.navbar-tab.active {
+  background: var(--primary-light);
+  color: var(--primary);
+  font-weight: 600;
 }
 
 .navbar-right {

@@ -6,11 +6,13 @@ const morgan = require('morgan');
 const path = require('path');
 const { initDB } = require('./db');
 const { startPolling } = require('./poller');
+const { startIncomingRequestsPolling } = require('./incomingRequestsPoller');
 
 const authRoutes = require('./routes/auth');
 const sheetsRoutes = require('./routes/sheets');
 const configRoutes = require('./routes/config');
 const webhookRoutes = require('./routes/webhook');
+const incomingRequestsRoutes = require('./routes/incomingRequests');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -31,6 +33,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/sheets', sheetsRoutes);
 app.use('/api/config', configRoutes);
 app.use('/api/webhook', webhookRoutes);
+app.use('/api/incoming-requests', incomingRequestsRoutes);
 
 // Health check / Keep-alive endpoint
 app.get('/api/health', (req, res) => {
@@ -86,6 +89,9 @@ initDB()
         console.log(`  🔁 Mode: POLLING (every ${POLL_INTERVAL}s)`);
         startPolling(POLL_INTERVAL);
       }
+
+      // Separate Incoming Requests (60-day Backlog triage) background watcher
+      startIncomingRequestsPolling(POLL_INTERVAL);
 
       if (process.env.SMARTSHEET_CLIENT_ID) {
         console.log(`  🔐 Smartsheet OAuth: Configured`);

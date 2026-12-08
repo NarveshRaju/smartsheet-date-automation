@@ -65,6 +65,7 @@ router.get('/:sheetId/columns', async (req, res) => {
       id: c.id.toString(),
       title: c.title,
       type: c.type,
+      primary: Boolean(c.primary),
     }));
 
     res.json({ dateColumns, allColumns, sheetName: data.name });

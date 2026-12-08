@@ -3,6 +3,8 @@ import { useState, useEffect } from 'react';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Setup from './pages/Setup';
+import IncomingRequests from './pages/IncomingRequests';
+import IncomingRequestsSetup from './pages/IncomingRequestsSetup';
 import Navbar from './components/Navbar';
 import { isAuthenticated, clearToken, setToken, getUser, setUser, api } from './api';
 
@@ -113,6 +115,14 @@ export default function App() {
           <Route
             path="/setup"
             element={<Setup showToast={showToast} />}
+          />
+          <Route
+            path="/incoming-requests"
+            element={<IncomingRequests showToast={showToast} />}
+          />
+          <Route
+            path="/incoming-requests/setup"
+            element={<IncomingRequestsSetup showToast={showToast} />}
           />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

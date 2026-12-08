@@ -91,5 +91,25 @@ export const api = {
     request(`/config/${id}/sort`, { method: 'POST' }),
 
   getLogs: () => request('/config/logs'),
+
+  // Separate Incoming Requests (60-day Backlog triage) endpoints
+  getIncomingRequestConfigs: () => request('/incoming-requests'),
+
+  createIncomingRequestConfig: (data) =>
+    request('/incoming-requests', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  toggleIncomingRequestConfig: (id) =>
+    request(`/incoming-requests/${id}/toggle`, { method: 'PATCH' }),
+
+  deleteIncomingRequestConfig: (id) =>
+    request(`/incoming-requests/${id}`, { method: 'DELETE' }),
+
+  runIncomingRequestTriage: (id) =>
+    request(`/incoming-requests/${id}/run`, { method: 'POST' }),
+
+  getIncomingRequestLogs: () => request('/incoming-requests/logs'),
 };
 

@@ -10,6 +10,8 @@ import {
 
 const iconMap = {
   sorted: { Icon: ArrowUpDown, cls: 'sorted' },
+  organized: { Icon: CheckCircle, cls: 'sorted' },
+  info: { Icon: Activity, cls: 'created' },
   created: { Icon: Plus, cls: 'created' },
   error: { Icon: XCircle, cls: 'error' },
   enabled: { Icon: Play, cls: 'enabled' },

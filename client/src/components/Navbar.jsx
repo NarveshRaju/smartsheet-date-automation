@@ -1,13 +1,34 @@
-import { Link } from 'react-router-dom';
-import { ArrowUpDown, LogOut, Wifi, RefreshCw, User } from 'lucide-react';
+import { Link, useLocation } from 'react-router-dom';
+import { ArrowUpDown, LogOut, Wifi, RefreshCw, User, Inbox } from 'lucide-react';
 
 export default function Navbar({ user, onLogout, mode }) {
+  const location = useLocation();
+  const isIncoming = location.pathname.startsWith('/incoming-requests');
+
   return (
     <nav className="navbar">
-      <Link to="/" className="navbar-brand">
-        <ArrowUpDown size={22} />
-        Smartsheet Auto-Sort
-      </Link>
+      <div className="navbar-left">
+        <Link to="/" className="navbar-brand">
+          <ArrowUpDown size={22} />
+          Smartsheet Automation
+        </Link>
+        <div className="navbar-links">
+          <Link
+            to="/"
+            className={`navbar-tab ${!isIncoming ? 'active' : ''}`}
+          >
+            <ArrowUpDown size={15} />
+            Auto-Sort
+          </Link>
+          <Link
+            to="/incoming-requests"
+            className={`navbar-tab ${isIncoming ? 'active' : ''}`}
+          >
+            <Inbox size={15} />
+            Incoming Requests
+          </Link>
+        </div>
+      </div>
       <div className="navbar-right">
         {mode && (
           <span className={`badge ${mode === 'webhook' ? 'badge-success' : 'badge-polling'}`}>

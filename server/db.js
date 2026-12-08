@@ -72,6 +72,39 @@ async function initDB() {
   try { db.run('ALTER TABLE configs ADD COLUMN user_id TEXT'); } catch (e) { /* already exists */ }
   try { db.run('ALTER TABLE configs ADD COLUMN user_email TEXT'); } catch (e) { /* already exists */ }
 
+  // Separate tables for the Incoming Requests (60-day Backlog triage) feature
+  db.run(`
+    CREATE TABLE IF NOT EXISTS incoming_request_configs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sheet_id TEXT NOT NULL,
+      sheet_name TEXT,
+      event_column_id TEXT NOT NULL,
+      event_column_name TEXT,
+      start_date_column_id TEXT NOT NULL,
+      start_date_column_name TEXT,
+      days_threshold INTEGER DEFAULT 60,
+      api_token TEXT NOT NULL,
+      refresh_token TEXT,
+      user_id TEXT,
+      user_email TEXT,
+      last_run_at TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      enabled INTEGER DEFAULT 1,
+      UNIQUE(sheet_id, start_date_column_id)
+    )
+  `);
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS incoming_request_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      config_id INTEGER,
+      event_type TEXT NOT NULL,
+      message TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY (config_id) REFERENCES incoming_request_configs(id)
+    )
+  `);
+
   saveDB();
   console.log('  ✅ Database initialized');
 }
