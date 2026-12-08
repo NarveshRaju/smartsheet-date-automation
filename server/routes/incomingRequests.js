@@ -19,7 +19,7 @@ router.get('/', (req, res) => {
     const configs = userId
       ? db.all(
           `SELECT id, sheet_id, sheet_name, event_column_id, event_column_name,
-                  start_date_column_id, start_date_column_name, days_threshold,
+                  start_date_column_id, start_date_column_name, days_threshold, timezone,
                   last_run_at, created_at, enabled
            FROM incoming_request_configs
            WHERE user_id = ? OR user_id IS NULL
@@ -28,7 +28,7 @@ router.get('/', (req, res) => {
         )
       : db.all(
           `SELECT id, sheet_id, sheet_name, event_column_id, event_column_name,
-                  start_date_column_id, start_date_column_name, days_threshold,
+                  start_date_column_id, start_date_column_name, days_threshold, timezone,
                   last_run_at, created_at, enabled
            FROM incoming_request_configs ORDER BY created_at DESC`
         );
@@ -48,6 +48,7 @@ router.post('/', async (req, res) => {
     startDateColumnId,
     startDateColumnName,
     daysThreshold = 60,
+    timezone = 'UTC',
   } = req.body;
 
   if (!sheetId || !eventColumnId || !startDateColumnId) {
@@ -74,9 +75,9 @@ router.post('/', async (req, res) => {
     const result = db.run(
       `INSERT INTO incoming_request_configs (
         sheet_id, sheet_name, event_column_id, event_column_name,
-        start_date_column_id, start_date_column_name, days_threshold,
+        start_date_column_id, start_date_column_name, days_threshold, timezone,
         api_token, refresh_token, user_id, user_email
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         sheetId,
         sheetName,
@@ -85,6 +86,7 @@ router.post('/', async (req, res) => {
         startDateColumnId,
         startDateColumnName,
         threshold,
+        timezone || 'UTC',
         req.smartsheetToken,
         refreshToken,
         req.smartsheetUserId,
@@ -97,7 +99,7 @@ router.post('/', async (req, res) => {
       `INSERT INTO incoming_request_logs (config_id, event_type, message) VALUES (?, 'created', ?)`,
       [
         configId,
-        `Incoming Requests watcher enabled for "${sheetName}" (${threshold}-day Backlog rule on "${startDateColumnName}")`,
+        `Incoming Requests watcher enabled for "${sheetName}" (${threshold}-day Backlog rule on "${startDateColumnName}", ${timezone || 'UTC'})`,
       ]
     );
 
@@ -105,7 +107,7 @@ router.post('/', async (req, res) => {
     const runResult = await executeIncomingRequestsTriage(createdConfig);
 
     if (runResult.version) {
-      setIncomingKnownVersion(configId, runResult.version);
+      setIncomingKnownVersion(configId, runResult.version, timezone || 'UTC');
     }
 
     res.status(201).json({
@@ -118,6 +120,7 @@ router.post('/', async (req, res) => {
         start_date_column_id: startDateColumnId,
         start_date_column_name: startDateColumnName,
         days_threshold: threshold,
+        timezone: timezone || 'UTC',
         enabled: 1,
         last_run_at: new Date().toISOString(),
         created_at: new Date().toISOString(),

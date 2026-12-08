@@ -28,6 +28,13 @@ export default function IncomingRequestsSetup({ showToast }) {
 
   // Step 3 — Threshold & Submit
   const [daysThreshold, setDaysThreshold] = useState(60);
+  const [timezone] = useState(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    } catch {
+      return 'UTC';
+    }
+  });
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
@@ -95,6 +102,7 @@ export default function IncomingRequestsSetup({ showToast }) {
         startDateColumnId: selectedDateColumn,
         startDateColumnName: dateCol?.title || 'Start Date',
         daysThreshold: Number(daysThreshold) || 60,
+        timezone,
       });
       showToast(`Incoming Requests rule enabled for "${sheet?.name || sheetName}"!`);
       navigate('/incoming-requests');

@@ -1,21 +1,22 @@
 const { getDB } = require('./db');
-const { organizeIncomingRequests } = require('./incomingRequestsOrganizer');
+const { organizeIncomingRequests, getTodayDateString } = require('./incomingRequestsOrganizer');
 const { refreshAccessToken } = require('./tokenStore');
 
 let pollingInterval = null;
 // Track config.id -> { version, lastCheckedDate }
 const stateMap = new Map();
 
-function getTodayDateString() {
-  return new Date().toISOString().substring(0, 10);
-}
-
 async function checkAndOrganize(config) {
   try {
     const state = stateMap.get(config.id);
     const knownVersion = state?.version;
-    const todayStr = getTodayDateString();
-    const isNewDay = state && state.lastCheckedDate !== todayStr;
+    const todayStr = getTodayDateString(config.timezone || 'UTC');
+    const lastRunDate = config.last_run_at ? config.last_run_at.substring(0, 10) : null;
+
+    // Trigger daily re-evaluation whenever the calendar date changes (in memory OR across restarts)
+    const isNewDay = state
+      ? state.lastCheckedDate !== todayStr
+      : !lastRunDate || lastRunDate !== todayStr;
 
     const url =
       knownVersion !== undefined && !isNewDay
@@ -58,11 +59,12 @@ async function checkAndOrganize(config) {
     const currentVersion = Number(sheetData.version);
     if (isNaN(currentVersion)) return;
 
-    // First time seeing this config: establish baseline and run initial organization if never run
+    // First poll after startup: run triage if never run OR if it's a new calendar day since last run
     if (knownVersion === undefined) {
       stateMap.set(config.id, { version: currentVersion, lastCheckedDate: todayStr });
-      if (!config.last_run_at) {
-        await executeIncomingRequestsTriage(config, sheetData);
+      if (isNewDay) {
+        console.log(`  📅 [Incoming Requests] Running daily ${config.days_threshold || 60}-day check for "${config.sheet_name}" (${todayStr})`);
+        await executeIncomingRequestsTriage(config, sheetData.rows ? sheetData : null);
       }
       return;
     }
@@ -73,7 +75,7 @@ async function checkAndOrganize(config) {
     }
 
     console.log(
-      `  🔄 [Incoming Requests] ${isNewDay ? 'Daily 60-day check' : `Change detected (v${knownVersion} → v${currentVersion})`} in "${config.sheet_name}"`
+      `  🔄 [Incoming Requests] ${isNewDay ? `Daily ${config.days_threshold || 60}-day check (${todayStr})` : `Change detected (v${knownVersion} → v${currentVersion})`} in "${config.sheet_name}"`
     );
 
     await executeIncomingRequestsTriage(config, sheetData.rows ? sheetData : null);
@@ -86,14 +88,17 @@ async function executeIncomingRequestsTriage(config, prefetchedSheet = null) {
   const db = getDB();
   try {
     const result = await organizeIncomingRequests(config, prefetchedSheet);
-    const todayStr = getTodayDateString();
+    const todayStr = getTodayDateString(config.timezone || 'UTC');
 
     if (result.version !== undefined && !isNaN(Number(result.version))) {
       stateMap.set(config.id, { version: Number(result.version), lastCheckedDate: todayStr });
     }
 
     const totalMoved = result.movedAbove + result.movedToBacklog;
-    db.run('UPDATE incoming_request_configs SET last_run_at = datetime("now") WHERE id = ?', [config.id]);
+    db.run('UPDATE incoming_request_configs SET last_run_at = ? WHERE id = ?', [
+      `${todayStr} ${new Date().toISOString().substring(11, 19)}`,
+      config.id,
+    ]);
 
     if (result.skippedReason) {
       db.run(
@@ -147,9 +152,9 @@ function startIncomingRequestsPolling(intervalSeconds = 5) {
   pollingInterval = setInterval(pollOnce, intervalSeconds * 1000);
 }
 
-function setIncomingKnownVersion(configId, version) {
+function setIncomingKnownVersion(configId, version, timezone = 'UTC') {
   if (version !== undefined && !isNaN(Number(version))) {
-    stateMap.set(configId, { version: Number(version), lastCheckedDate: getTodayDateString() });
+    stateMap.set(configId, { version: Number(version), lastCheckedDate: getTodayDateString(timezone) });
   }
 }
 

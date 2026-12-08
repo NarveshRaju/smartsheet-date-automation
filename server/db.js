@@ -105,6 +105,9 @@ async function initDB() {
     )
   `);
 
+  // Migration: add timezone column to incoming_request_configs
+  try { db.run("ALTER TABLE incoming_request_configs ADD COLUMN timezone TEXT DEFAULT 'UTC'"); } catch (e) { /* already exists */ }
+
   saveDB();
   console.log('  ✅ Database initialized');
 }
