@@ -1,14 +1,42 @@
 const { getDB } = require('./db');
 const { normalizeDirection } = require('./utils');
 const { organizeHierarchicalRows } = require('./sectionOrganizer');
-const { refreshAccessToken } = require('./tokenStore');
+const { refreshConfigToken, getLatestUserToken } = require('./tokenStore');
 
 let pollingInterval = null;
 // Track sheetId -> lastKnownVersion
 const lastVersionMap = new Map();
+// Throttle 401 log spam: configId -> timestamp
+const lastAuthErrorAt = new Map();
 
-async function checkAndSort(config) {
+async function ensureFreshToken(config) {
+  if (config.user_id) {
+    const latest = getLatestUserToken(config.user_id);
+    if (latest?.access_token && latest.access_token !== config.api_token) {
+      config.api_token = latest.access_token;
+      config.refresh_token = latest.refresh_token || config.refresh_token;
+      config.token_expires_at = latest.expires_at || config.token_expires_at;
+    }
+  }
+
+  // Proactive refresh if token_expires_at is within 5 minutes
+  if (config.token_expires_at) {
+    const expMs = Date.parse(config.token_expires_at);
+    if (!isNaN(expMs) && expMs < Date.now() + 5 * 60 * 1000) {
+      const fresh = await refreshConfigToken(config);
+      if (fresh) {
+        config.api_token = fresh.accessToken;
+        config.refresh_token = fresh.refreshToken;
+        config.token_expires_at = fresh.expiresAtIso;
+      }
+    }
+  }
+}
+
+async function checkAndSort(config, isRetry = false) {
   try {
+    await ensureFreshToken(config);
+
     const knownVersion = lastVersionMap.get(config.sheet_id);
 
     // 1. Efficient check using ifVersionAfter
@@ -16,38 +44,37 @@ async function checkAndSort(config) {
       ? `https://api.smartsheet.com/2.0/sheets/${config.sheet_id}?ifVersionAfter=${knownVersion}`
       : `https://api.smartsheet.com/2.0/sheets/${config.sheet_id}?pageSize=1`;
 
-    let sheetRes = await fetch(url, {
+    const sheetRes = await fetch(url, {
       headers: { Authorization: `Bearer ${config.api_token}` },
     });
 
-    // If token expired (401), try to refresh it automatically
-    if (sheetRes.status === 401 && config.refresh_token) {
-      console.log(`  🔄 Token expired for "${config.sheet_name}" — attempting refresh...`);
-      const newTokens = await refreshAccessToken(config.refresh_token);
-      if (newTokens) {
-        const db = getDB();
-        db.run(
-          'UPDATE configs SET api_token = ?, refresh_token = ? WHERE id = ?',
-          [newTokens.accessToken, newTokens.refreshToken, config.id]
-        );
-        config.api_token = newTokens.accessToken;
-        config.refresh_token = newTokens.refreshToken;
-        db.run(
-          `INSERT INTO activity_logs (config_id, event_type, message) VALUES (?, 'info', 'OAuth token refreshed automatically')`,
-          [config.id]
-        );
-        // Retry with new token
-        return checkAndSort(config);
-      } else {
-        console.error(`  ❌ Token refresh failed for "${config.sheet_name}" — user needs to re-authenticate`);
-        const db = getDB();
-        db.run(
-          `INSERT INTO activity_logs (config_id, event_type, message) VALUES (?, 'error', 'Token expired and refresh failed. Please re-authenticate via OAuth.')`,
-          [config.id]
-        );
-        return;
+    // If token expired/unauthorized (401), try refreshing with lock (or adopt newer DB token)
+    if (sheetRes.status === 401) {
+      if (!isRetry) {
+        const fresh = await refreshConfigToken(config);
+        if (fresh) {
+          config.api_token = fresh.accessToken;
+          config.refresh_token = fresh.refreshToken;
+          config.token_expires_at = fresh.expiresAtIso;
+          lastAuthErrorAt.delete(config.id);
+          return checkAndSort(config, true);
+        }
       }
+
+      const lastErr = lastAuthErrorAt.get(config.id) || 0;
+      if (Date.now() - lastErr > 30 * 60 * 1000) {
+        lastAuthErrorAt.set(config.id, Date.now());
+        console.error(`  ❌ Auth expired (HTTP 401) for "${config.sheet_name}" — user needs to sign in again with Smartsheet.`);
+        const db = getDB();
+        db.run(
+          `INSERT INTO activity_logs (config_id, event_type, message) VALUES (?, 'error', 'Smartsheet token expired (401). Please Sign Out and Sign in with Smartsheet again to resume.')`,
+          [config.id]
+        );
+      }
+      return;
     }
+
+    lastAuthErrorAt.delete(config.id);
 
     if (!sheetRes.ok) {
       console.error(`  ❌ Failed to check sheet "${config.sheet_name}": HTTP ${sheetRes.status}`);

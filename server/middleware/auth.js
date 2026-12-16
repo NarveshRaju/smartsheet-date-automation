@@ -16,6 +16,11 @@ async function authMiddleware(req, res, next) {
       const resp = await fetch('https://api.smartsheet.com/2.0/users/me', {
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (resp.status === 401) {
+        return res.status(401).json({
+          error: 'Smartsheet session expired. Please sign in with Smartsheet again.',
+        });
+      }
       if (resp.ok) {
         const u = await resp.json();
         user = {
@@ -24,11 +29,11 @@ async function authMiddleware(req, res, next) {
           name: `${u.firstName || ''} ${u.lastName || ''}`.trim(),
         };
         userCache.set(token, user);
-        // Expire cache entry after 30 minutes
-        setTimeout(() => userCache.delete(token), 30 * 60 * 1000);
+        // Expire cache entry after 15 minutes
+        setTimeout(() => userCache.delete(token), 15 * 60 * 1000);
       }
     } catch (e) {
-      // ignore network errors
+      // ignore transient network errors
     }
   }
 

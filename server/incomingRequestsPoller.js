@@ -1,13 +1,39 @@
 const { getDB } = require('./db');
 const { organizeIncomingRequests, getTodayDateString } = require('./incomingRequestsOrganizer');
-const { refreshAccessToken } = require('./tokenStore');
+const { refreshConfigToken, getLatestUserToken } = require('./tokenStore');
 
 let pollingInterval = null;
 // Track config.id -> { version, lastCheckedDate }
 const stateMap = new Map();
+const lastAuthErrorAt = new Map();
 
-async function checkAndOrganize(config) {
+async function ensureFreshToken(config) {
+  if (config.user_id) {
+    const latest = getLatestUserToken(config.user_id);
+    if (latest?.access_token && latest.access_token !== config.api_token) {
+      config.api_token = latest.access_token;
+      config.refresh_token = latest.refresh_token || config.refresh_token;
+      config.token_expires_at = latest.expires_at || config.token_expires_at;
+    }
+  }
+
+  if (config.token_expires_at) {
+    const expMs = Date.parse(config.token_expires_at);
+    if (!isNaN(expMs) && expMs < Date.now() + 5 * 60 * 1000) {
+      const fresh = await refreshConfigToken(config);
+      if (fresh) {
+        config.api_token = fresh.accessToken;
+        config.refresh_token = fresh.refreshToken;
+        config.token_expires_at = fresh.expiresAtIso;
+      }
+    }
+  }
+}
+
+async function checkAndOrganize(config, isRetry = false) {
   try {
+    await ensureFreshToken(config);
+
     const state = stateMap.get(config.id);
     const knownVersion = state?.version;
     const todayStr = getTodayDateString(config.timezone || 'UTC');
@@ -23,32 +49,37 @@ async function checkAndOrganize(config) {
         ? `https://api.smartsheet.com/2.0/sheets/${config.sheet_id}?ifVersionAfter=${knownVersion}`
         : `https://api.smartsheet.com/2.0/sheets/${config.sheet_id}`;
 
-    let sheetRes = await fetch(url, {
+    const sheetRes = await fetch(url, {
       headers: { Authorization: `Bearer ${config.api_token}` },
     });
 
-    // Refresh expired OAuth token automatically
-    if (sheetRes.status === 401 && config.refresh_token) {
-      console.log(`  🔄 [Incoming Requests] Token expired for "${config.sheet_name}" — refreshing...`);
-      const newTokens = await refreshAccessToken(config.refresh_token);
-      if (newTokens) {
+    // Refresh expired OAuth token safely with lock
+    if (sheetRes.status === 401) {
+      if (!isRetry) {
+        const fresh = await refreshConfigToken(config);
+        if (fresh) {
+          config.api_token = fresh.accessToken;
+          config.refresh_token = fresh.refreshToken;
+          config.token_expires_at = fresh.expiresAtIso;
+          lastAuthErrorAt.delete(config.id);
+          return checkAndOrganize(config, true);
+        }
+      }
+
+      const lastErr = lastAuthErrorAt.get(config.id) || 0;
+      if (Date.now() - lastErr > 30 * 60 * 1000) {
+        lastAuthErrorAt.set(config.id, Date.now());
+        console.error(`  ❌ [Incoming Requests] Auth expired (HTTP 401) for "${config.sheet_name}" — user needs to sign in again.`);
         const db = getDB();
         db.run(
-          'UPDATE incoming_request_configs SET api_token = ?, refresh_token = ? WHERE id = ?',
-          [newTokens.accessToken, newTokens.refreshToken, config.id]
-        );
-        config.api_token = newTokens.accessToken;
-        config.refresh_token = newTokens.refreshToken;
-        return checkAndOrganize(config);
-      } else {
-        const db = getDB();
-        db.run(
-          `INSERT INTO incoming_request_logs (config_id, event_type, message) VALUES (?, 'error', 'OAuth token expired and refresh failed. Please re-authenticate.')`,
+          `INSERT INTO incoming_request_logs (config_id, event_type, message) VALUES (?, 'error', 'Smartsheet token expired (401). Please Sign Out and Sign in with Smartsheet again to resume.')`,
           [config.id]
         );
-        return;
       }
+      return;
     }
+
+    lastAuthErrorAt.delete(config.id);
 
     if (!sheetRes.ok) {
       console.error(`  ❌ [Incoming Requests] Failed to check "${config.sheet_name}": HTTP ${sheetRes.status}`);

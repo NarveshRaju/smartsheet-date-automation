@@ -5,7 +5,7 @@ const { getDB } = require('../db');
 const { resetBaseline, setKnownVersion, executeSort } = require('../poller');
 const { normalizeDirection } = require('../utils');
 const { organizeHierarchicalRows } = require('../sectionOrganizer');
-const { getRefreshToken } = require('../tokenStore');
+const { getRefreshToken, getLatestUserToken, syncUserTokensToDB } = require('../tokenStore');
 
 router.use(authMiddleware);
 
@@ -14,6 +14,19 @@ router.get('/', (req, res) => {
   try {
     const db = getDB();
     const userId = req.smartsheetUserId;
+
+    // If the user is currently logged in with a valid token, heal any stale tokens on their configs
+    if (userId && req.smartsheetToken) {
+      const stored = getLatestUserToken(userId);
+      const refresh = getRefreshToken(req.smartsheetToken, userId);
+      syncUserTokensToDB({
+        userId,
+        accessToken: req.smartsheetToken,
+        refreshToken: refresh,
+        expiresAtIso: stored?.expires_at || null,
+        onlyIfMissingRefresh: !refresh,
+      });
+    }
     // Multi-user isolation: users only see configs they created (or unassigned legacy configs)
     const configs = userId
       ? db.all(
@@ -105,11 +118,12 @@ router.post('/', async (req, res) => {
     }
 
     // Save config to database (tied to user_id for multi-user isolation)
-    const refreshToken = getRefreshToken(req.smartsheetToken);
+    const refreshToken = getRefreshToken(req.smartsheetToken, req.smartsheetUserId);
+    const storedToken = req.smartsheetUserId ? getLatestUserToken(req.smartsheetUserId) : null;
     const result = db.run(
-      `INSERT INTO configs (sheet_id, sheet_name, column_id, column_name, direction, webhook_id, api_token, refresh_token, user_id, user_email)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [sheetId, sheetName, columnId, columnName, normalizedDirection, webhookId, req.smartsheetToken, refreshToken, req.smartsheetUserId, req.user?.email || null]
+      `INSERT INTO configs (sheet_id, sheet_name, column_id, column_name, direction, webhook_id, api_token, refresh_token, token_expires_at, user_id, user_email)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [sheetId, sheetName, columnId, columnName, normalizedDirection, webhookId, req.smartsheetToken, refreshToken, storedToken?.expires_at || null, req.smartsheetUserId, req.user?.email || null]
     );
     const configId = result.lastInsertRowid;
 
@@ -208,6 +222,17 @@ router.post('/:id/sort', async (req, res) => {
 
     const direction = normalizeDirection(config.direction);
 
+    // Use the caller's live valid Smartsheet token if present and persist it on the config
+    const activeToken = req.smartsheetToken || config.api_token;
+    if (req.smartsheetToken && req.smartsheetToken !== config.api_token) {
+      const refresh = getRefreshToken(req.smartsheetToken, req.smartsheetUserId);
+      db.run(
+        'UPDATE configs SET api_token = ?, refresh_token = COALESCE(?, refresh_token), user_id = COALESCE(user_id, ?) WHERE id = ?',
+        [req.smartsheetToken, refresh, req.smartsheetUserId, config.id]
+      );
+      config.api_token = req.smartsheetToken;
+    }
+
     // Relocate any misplaced rows into their respective sections before sorting
     await organizeHierarchicalRows(config);
 
@@ -216,7 +241,7 @@ router.post('/:id/sort', async (req, res) => {
       {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${config.api_token}`,
+          Authorization: `Bearer ${activeToken}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({

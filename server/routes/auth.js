@@ -1,7 +1,8 @@
 const express = require('express');
 const crypto = require('crypto');
 const router = express.Router();
-const { storeTokens } = require('../tokenStore');
+const { storeTokens, syncUserTokensToDB } = require('../tokenStore');
+const { getDB } = require('../db');
 
 // Get server authentication configuration
 router.get('/config', (req, res) => {
@@ -123,13 +124,7 @@ const handleOAuthCallback = async (req, res) => {
       );
     }
 
-    // Store refresh_token server-side
-    if (tokenData.refresh_token) {
-      storeTokens(tokenData.access_token, tokenData.refresh_token, tokenData.expires_in);
-      console.log('  🔑 OAuth tokens stored (access + refresh)');
-    }
-
-    // Fetch user details from Smartsheet
+    // Fetch user details from Smartsheet first so we can persist & sync OAuth tokens per user
     let userName = '';
     let userEmail = '';
     let userId = '';
@@ -145,6 +140,60 @@ const handleOAuthCallback = async (req, res) => {
       }
     } catch (e) {
       console.warn('Could not fetch user profile:', e.message);
+    }
+
+    // Persist access_token + refresh_token in DB and update all existing user configs
+    const expiresAtIso = storeTokens(
+      tokenData.access_token,
+      tokenData.refresh_token || null,
+      tokenData.expires_in,
+      userId || null,
+      userEmail || null
+    );
+
+    if (tokenData.refresh_token) {
+      console.log(`  🔑 OAuth tokens stored for ${userEmail || userId || 'user'} (access + refresh)`);
+    }
+
+    if (userId) {
+      syncUserTokensToDB({
+        userId,
+        userEmail,
+        accessToken: tokenData.access_token,
+        refreshToken: tokenData.refresh_token || null,
+        expiresAtIso,
+      });
+
+      // Also adopt any legacy configs (user_id IS NULL) that this user can access
+      try {
+        const db = getDB();
+        const orphanConfigs = db.all('SELECT id, sheet_id FROM configs WHERE user_id IS NULL');
+        for (const oc of orphanConfigs) {
+          const check = await fetch(`https://api.smartsheet.com/2.0/sheets/${oc.sheet_id}?pageSize=1`, {
+            headers: { Authorization: `Bearer ${tokenData.access_token}` },
+          });
+          if (check.ok) {
+            db.run(
+              'UPDATE configs SET user_id = ?, user_email = ?, api_token = ?, refresh_token = ?, token_expires_at = ? WHERE id = ?',
+              [userId, userEmail || null, tokenData.access_token, tokenData.refresh_token || null, expiresAtIso, oc.id]
+            );
+          }
+        }
+        const orphanIncoming = db.all('SELECT id, sheet_id FROM incoming_request_configs WHERE user_id IS NULL');
+        for (const oc of orphanIncoming) {
+          const check = await fetch(`https://api.smartsheet.com/2.0/sheets/${oc.sheet_id}?pageSize=1`, {
+            headers: { Authorization: `Bearer ${tokenData.access_token}` },
+          });
+          if (check.ok) {
+            db.run(
+              'UPDATE incoming_request_configs SET user_id = ?, user_email = ?, api_token = ?, refresh_token = ?, token_expires_at = ? WHERE id = ?',
+              [userId, userEmail || null, tokenData.access_token, tokenData.refresh_token || null, expiresAtIso, oc.id]
+            );
+          }
+        }
+      } catch (e) {
+        console.warn('Could not adopt legacy configs:', e.message);
+      }
     }
 
     // Redirect user to frontend with user-specific token and profile
@@ -190,11 +239,26 @@ router.post('/validate', async (req, res) => {
     }
 
     const user = await response.json();
+    const uid = String(user.id || '');
+    const uEmail = user.email || '';
+    const uName = `${user.firstName || ''} ${user.lastName || ''}`.trim();
+
+    // Update existing configs for this user with this validated token if they don't already have a newer OAuth refresh token
+    if (uid) {
+      syncUserTokensToDB({
+        userId: uid,
+        userEmail: uEmail,
+        accessToken: token,
+        onlyIfMissingRefresh: true,
+      });
+    }
+
     res.json({
       valid: true,
       user: {
-        email: user.email,
-        name: `${user.firstName} ${user.lastName}`.trim(),
+        id: uid,
+        email: uEmail,
+        name: uName,
       },
     });
   } catch (err) {

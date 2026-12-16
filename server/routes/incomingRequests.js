@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const authMiddleware = require('../middleware/auth');
 const { getDB } = require('../db');
-const { getRefreshToken } = require('../tokenStore');
+const { getRefreshToken, getLatestUserToken, syncUserTokensToDB } = require('../tokenStore');
 const {
   executeIncomingRequestsTriage,
   setIncomingKnownVersion,
@@ -16,6 +16,18 @@ router.get('/', (req, res) => {
   try {
     const db = getDB();
     const userId = req.smartsheetUserId;
+
+    if (userId && req.smartsheetToken) {
+      const stored = getLatestUserToken(userId);
+      const refresh = getRefreshToken(req.smartsheetToken, userId);
+      syncUserTokensToDB({
+        userId,
+        accessToken: req.smartsheetToken,
+        refreshToken: refresh,
+        expiresAtIso: stored?.expires_at || null,
+        onlyIfMissingRefresh: !refresh,
+      });
+    }
     const configs = userId
       ? db.all(
           `SELECT id, sheet_id, sheet_name, event_column_id, event_column_name,
@@ -71,13 +83,14 @@ router.post('/', async (req, res) => {
   }
 
   try {
-    const refreshToken = getRefreshToken(req.smartsheetToken);
+    const refreshToken = getRefreshToken(req.smartsheetToken, req.smartsheetUserId);
+    const storedToken = req.smartsheetUserId ? getLatestUserToken(req.smartsheetUserId) : null;
     const result = db.run(
       `INSERT INTO incoming_request_configs (
         sheet_id, sheet_name, event_column_id, event_column_name,
         start_date_column_id, start_date_column_name, days_threshold, timezone,
-        api_token, refresh_token, user_id, user_email
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        api_token, refresh_token, token_expires_at, user_id, user_email
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         sheetId,
         sheetName,
@@ -89,6 +102,7 @@ router.post('/', async (req, res) => {
         timezone || 'UTC',
         req.smartsheetToken,
         refreshToken,
+        storedToken?.expires_at || null,
         req.smartsheetUserId,
         req.user?.email || null,
       ]
@@ -166,6 +180,15 @@ router.post('/:id/run', async (req, res) => {
     const id = Number(req.params.id);
     const config = db.get('SELECT * FROM incoming_request_configs WHERE id = ?', [id]);
     if (!config) return res.status(404).json({ error: 'Config not found' });
+
+    if (req.smartsheetToken && req.smartsheetToken !== config.api_token) {
+      const refresh = getRefreshToken(req.smartsheetToken, req.smartsheetUserId);
+      db.run(
+        'UPDATE incoming_request_configs SET api_token = ?, refresh_token = COALESCE(?, refresh_token), user_id = COALESCE(user_id, ?) WHERE id = ?',
+        [req.smartsheetToken, refresh, req.smartsheetUserId, id]
+      );
+      config.api_token = req.smartsheetToken;
+    }
 
     const result = await executeIncomingRequestsTriage(config);
     if (!result.ok) {

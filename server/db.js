@@ -105,8 +105,21 @@ async function initDB() {
     )
   `);
 
-  // Migration: add timezone column to incoming_request_configs
+  // Migration: add timezone & token_expires_at columns to incoming_request_configs
   try { db.run("ALTER TABLE incoming_request_configs ADD COLUMN timezone TEXT DEFAULT 'UTC'"); } catch (e) { /* already exists */ }
+  try { db.run('ALTER TABLE incoming_request_configs ADD COLUMN token_expires_at TEXT'); } catch (e) { /* already exists */ }
+
+  // Persistent OAuth token store per user so refresh tokens survive restarts & rotate safely
+  db.run(`
+    CREATE TABLE IF NOT EXISTS oauth_tokens (
+      user_id TEXT PRIMARY KEY,
+      user_email TEXT,
+      access_token TEXT NOT NULL,
+      refresh_token TEXT,
+      expires_at TEXT,
+      updated_at TEXT DEFAULT (datetime('now'))
+    )
+  `);
 
   saveDB();
   console.log('  ✅ Database initialized');
